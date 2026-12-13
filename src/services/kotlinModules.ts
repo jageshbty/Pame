@@ -588,4 +588,139 @@ fun PameMainScreen(
     }
 }`,
   },
+  {
+    id: "github-workflow",
+    fileName: ".github/workflows/android-debug-apk.yml",
+    packagePath: ".github/workflows/android-debug-apk.yml",
+    moduleNumber: 0,
+    category: "UI & Build",
+    summary: "GitHub Actions CI workflow building the debug APK, uploading the backup artifact first, and publishing a unique latest GitHub Release safely.",
+    code: `name: Build Debug APK & Publish Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-debug-apk:
+    name: Build & Publish Debug APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make gradlew executable
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Verify prepared debug APK
+        id: verify_apk
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK_PATH="$(find app/build/outputs/apk/debug -maxdepth 2 -type f -name '*.apk' ! -name '*unsigned*' | head -n 1)"
+          if [[ -z "\${APK_PATH}" || ! -f "\${APK_PATH}" ]]; then
+            echo "::error::Verified app debug APK not found under app/build/outputs/apk/debug"
+            exit 1
+          fi
+          APK_FILENAME="$(basename "\${APK_PATH}")"
+          echo "apk_path=\${APK_PATH}" >> "\${GITHUB_OUTPUT}"
+          echo "apk_filename=\${APK_FILENAME}" >> "\${GITHUB_OUTPUT}"
+
+      - name: Upload Debug APK Actions Artifact
+        id: upload_artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: app-debug-apk
+          path: \${{ steps.verify_apk.outputs.apk_path }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with Debug APK
+        id: publish_release
+        continue-on-error: true
+        env:
+          GH_TOKEN: \${{ github.token }}
+          APK_PATH: \${{ steps.verify_apk.outputs.apk_path }}
+          RELEASE_TAG: debug-apk-build-\${{ github.run_number }}-\${{ github.run_attempt }}
+          RELEASE_TITLE: Debug APK Build #\${{ github.run_number }}
+          RUN_NUMBER: \${{ github.run_number }}
+          RUN_ATTEMPT: \${{ github.run_attempt }}
+          SOURCE_SHA: \${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          NOTES_FILE="$(mktemp)"
+          trap 'rm -f "\${NOTES_FILE}"' EXIT
+
+          printf '%s\\n' \\
+            "- This is an automatically generated debug APK." \\
+            "- The APK was built by GitHub Actions." \\
+            "- GitHub Actions run number: \${RUN_NUMBER}" \\
+            "- GitHub Actions run attempt: \${RUN_ATTEMPT}" \\
+            "- Source commit SHA: \${SOURCE_SHA}" \\
+            "- The APK is intended for testing." \\
+            "- The APK is not a Play Store production release." \\
+            "- The APK is signed only with a temporary debug keystore." \\
+            > "\${NOTES_FILE}"
+
+          gh release create "\${RELEASE_TAG}" \\
+            "\${APK_PATH}" \\
+            --title "\${RELEASE_TITLE}" \\
+            --target "\${SOURCE_SHA}" \\
+            --notes-file "\${NOTES_FILE}" \\
+            --latest
+
+      - name: Report APK download result
+        if: always() && steps.upload_artifact.outcome == 'success'
+        env:
+          GH_TOKEN: \${{ github.token }}
+          RELEASE_TAG: debug-apk-build-\${{ github.run_number }}-\${{ github.run_attempt }}
+          RELEASE_TITLE: Debug APK Build #\${{ github.run_number }}
+          APK_FILENAME: \${{ steps.verify_apk.outputs.apk_filename }}
+          RELEASE_OUTCOME: \${{ steps.publish_release.outcome }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "\${RELEASE_OUTCOME}" == "success" ]]; then
+            RELEASE_URL="$(gh release view "\${RELEASE_TAG}" --json url --jq '.url')"
+            gh release view "\${RELEASE_TAG}"
+            echo "Release Tag: \${RELEASE_TAG}"
+            echo "Release Title: \${RELEASE_TITLE}"
+            echo "Release URL: \${RELEASE_URL}"
+            echo "APK Asset Filename: \${APK_FILENAME}"
+            {
+              echo "## Debug APK Release Published"
+              echo "- **Release Tag:** \\\`\${RELEASE_TAG}\\\`"
+              echo "- **Release Title:** \${RELEASE_TITLE}"
+              echo "- **Release Page:** \${RELEASE_URL}"
+              echo "- **APK Asset:** \\\`\${APK_FILENAME}\\\`"
+              echo "Download the APK directly from the release Assets section."
+              echo "The normal Actions artifact \\\`app-debug-apk\\\` is also available as a backup."
+            } >> "\${GITHUB_STEP_SUMMARY}"
+          else
+            echo "::warning::GitHub Release publishing failed, but the APK build succeeded and Actions artifact app-debug-apk remains available."
+            {
+              echo "## Warning: Release Publishing Failed (APK Build Succeeded)"
+              echo "Actions artifact **\\\`app-debug-apk\\\`** remains available as a backup."
+            } >> "\${GITHUB_STEP_SUMMARY}"
+          fi`,
+  },
 ];
